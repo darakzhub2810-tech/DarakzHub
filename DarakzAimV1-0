@@ -1,0 +1,200 @@
+--[[ 
+    Darakz Hub Silent Aim
+    Logic by @Emmanuelz7 (Averiias inspired)
+    UI Credits: Douqle
+]]--
+
+-- Dependencies
+local _, AimingPage, _ = loadstring(game:HttpGet("https://raw.githubusercontent.com/Stefanuk12/Aiming/main/GUI.lua"))()
+local Aiming = loadstring(game:HttpGet("https://raw.githubusercontent.com/Stefanuk12/Aiming/main/Load.lua"))()("Module")
+local AimingChecks = Aiming.Checks
+local AimingSelected = Aiming.Selected
+local AimingSettingsIgnored = Aiming.Settings.Ignored
+local AimingSettingsIgnoredPlayers = Aiming.Settings.Ignored.Players
+local AimingSettingsIgnoredWhitelistMode = Aiming.Settings.Ignored.WhitelistMode
+
+-- Services
+local UserInputService = game:GetService("UserInputService")
+
+-- Configuration
+local Configuration = {
+    Enabled = true,
+    Method = "Target,Hit",
+    FocusMode = false,
+    ToggleBind = false,
+    Keybind = Enum.UserInputType.MouseButton2,
+    CurrentlyFocused = nil,
+    SupportedMethods = {
+        __namecall = {"Raycast", "FindPartOnRay", "FindPartOnRayWithWhitelist", "FindPartOnRayWithIgnoreList"},
+        __index = {"Target", "Hit", "X", "Y", "UnitRay"}
+    },
+    ExpectedArguments = {
+        FindPartOnRayWithIgnoreList = {ArgCountRequired = 3, Args = {"Instance", "Ray", "table", "boolean", "boolean"}},
+        FindPartOnRayWithWhitelist = {ArgCountRequired = 3, Args = {"Instance", "Ray", "table", "boolean"}},
+        FindPartOnRay = {ArgCountRequired = 2, Args = {"Instance", "Ray", "Instance", "boolean", "boolean"}},
+        Raycast = {ArgCountRequired = 3, Args = {"Instance", "Vector3", "Vector3", "RaycastParams"}}
+    }
+}
+local IsToggled = false
+Aiming.SilentAim = Configuration
+
+-- Functions
+local function CalculateDirection(Origin, Destination, Length)
+    return (Destination - Origin).Unit * Length
+end
+
+local function ValidateArguments(Args, Method)
+    local TypeInfo = Configuration.ExpectedArguments[Method]
+    if not TypeInfo then return false end
+    local Matches = 0
+    for i, Arg in next, Args do
+        if typeof(Arg) == TypeInfo.Args[i] then
+            Matches += 1
+        end
+    end
+    return #Args == Matches
+end
+
+function Configuration.AdditionalCheck(metamethod, method, callingscript, ...)
+    return true
+end
+
+local stringsplit, stringlower, tablefind = string.split, string.lower, table.find
+local function IsMethodEnabled(Method, Given, PossibleMethods)
+    PossibleMethods = PossibleMethods or stringsplit(Configuration.Method, ",")
+    Given = Given or Method
+    local LoweredMethod = stringlower(Method)
+    local FoundI = tablefind(PossibleMethods, Method) or tablefind(PossibleMethods, LoweredMethod)
+    local Found = FoundI ~= nil
+    local Matches = LoweredMethod == stringlower(Given)
+    return Found and Matches
+end
+
+function Configuration.ToggleMethod(Method, State)
+    local EnabledMethods = Configuration.Method:split(",")
+    local FoundI = table.find(EnabledMethods, Method)
+    if State then
+        if not FoundI then table.insert(EnabledMethods, Method) end
+    else
+        if FoundI then table.remove(EnabledMethods, FoundI) end
+    end
+    Configuration.Method = table.concat(EnabledMethods, ",")
+end
+
+function Configuration.ModifyCFrame(OnScreen)
+    return OnScreen and AimingSelected.Position or AimingSelected.Part.CFrame
+end
+
+local Backup = {table.unpack(AimingSettingsIgnoredPlayers)}
+function Configuration.FocusPlayer(Player)
+    table.insert(AimingSettingsIgnoredPlayers, Player)
+    AimingSettingsIgnoredWhitelistMode.Players = true
+end
+
+function Configuration.Unfocus(Player)
+    local PlayerI = table.find(AimingSettingsIgnoredPlayers, Player)
+    if PlayerI then table.remove(AimingSettingsIgnoredPlayers, PlayerI) end
+    AimingSettingsIgnoredWhitelistMode.Players = false
+end
+
+function Configuration.UnfocusAll(Replacement)
+    Replacement = Replacement or Backup
+    AimingSettingsIgnored.Players = Replacement
+    AimingSettingsIgnoredWhitelistMode.Players = false
+end
+
+function Configuration.FocusHandler()
+    if Configuration.CurrentlyFocused then
+        Configuration.Unfocus(Configuration.CurrentlyFocused)
+        Configuration.CurrentlyFocused = nil
+        return
+    end
+    if AimingChecks.IsAvailable() then
+        Configuration.FocusPlayer(AimingSelected.Instance)
+        Configuration.CurrentlyFocused = AimingSelected.Instance
+    end
+end
+
+local function CheckInput(Input, Expected)
+    local InputType = Expected.EnumType == Enum.KeyCode and "KeyCode" or "UserInputType"
+    return Input[InputType] == Expected
+end
+
+UserInputService.InputBegan:Connect(function(Input, GameProcessedEvent)
+    if GameProcessedEvent then return end
+    local FocusMode = Configuration.FocusMode
+    if CheckInput(Input, Configuration.Keybind) then
+        if Configuration.ToggleBind then IsToggled = not IsToggled else IsToggled = true end
+        if FocusMode == true then Configuration.FocusHandler() end
+    end
+    if typeof(FocusMode) == "Enum" and CheckInput(Input, FocusMode) then
+        Configuration.FocusHandler()
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(Input, GameProcessedEvent)
+    if GameProcessedEvent then return end
+    if CheckInput(Input, Configuration.Keybind) and not Configuration.ToggleBind then
+        IsToggled = false
+    end
+end)
+
+-- Hooks
+local __namecall
+__namecall = hookmetamethod(game, "__namecall", function(...)
+    local args = {...}
+    local self = args[1]
+    local method = getnamecallmethod()
+    local callingscript = getcallingscript()
+    if (self == workspace and not checkcaller() and IsToggled and table.find(Configuration.SupportedMethods.__namecall, method)
+        and IsMethodEnabled(method) and AimingChecks.IsAvailable() and Configuration.Enabled
+        and ValidateArguments(args, method) and Configuration.AdditionalCheck("__namecall", method, callingscript, ...)) then
+        
+        if method == "Raycast" then
+            args[3] = CalculateDirection(args[2], Configuration.ModifyCFrame(false).Position, 1000)
+            return __namecall(unpack(args))
+        end
+        local Origin = args[2].Origin
+        local Direction = CalculateDirection(Origin, AimingSelected.Part.Position, 1000)
+        args[2] = Ray.new(Origin, Direction)
+        return __namecall(unpack(args))
+    end
+    return __namecall(...)
+end)
+
+local __index
+__index = hookmetamethod(game, "__index", function(t, k)
+    local callingscript = getcallingscript()
+    if (t:IsA("Mouse") and not checkcaller() and IsToggled and AimingChecks.IsAvailable()
+        and IsMethodEnabled(k) and Configuration.Enabled 
+        and Configuration.AdditionalCheck("__index", nil, callingscript, t, k)) then
+        local LoweredK = k:lower()
+        if LoweredK == "target" then return AimingSelected.Part end
+        if LoweredK == "hit" then return Configuration.ModifyCFrame(false) end
+        if LoweredK == "x" or LoweredK == "y" then return Configuration.ModifyCFrame(true)[k] end
+        if LoweredK == "unitray" then
+            local Origin = __index(t, k).Origin
+            local Direction = CalculateDirection(Origin, Configuration.ModifyCFrame(false).Position)
+            return Ray.new(Origin, Direction)
+        end
+    end
+    return __index(t, k)
+end)
+
+-- GUI: Darakz Hub
+local SilentAimSection = AimingPage:addSection({title = "Darakz Hub"})
+
+SilentAimSection:addToggle({title = "Darakz Hub Enabled", default = Configuration.Enabled, callback = function(value) Configuration.Enabled = value end})
+SilentAimSection:addToggle({title = "Darakz Hub Focus Mode", default = Configuration.FocusMode, callback = function(value) Configuration.FocusMode = value end})
+SilentAimSection:addToggle({title = "Darakz Hub Toggle Bind", default = Configuration.ToggleBind, callback = function(value) Configuration.ToggleBind = value end})
+SilentAimSection:addKeybind({title = "Darakz Hub Keybind", default = Configuration.Keybind, changedCallback = function(value) Configuration.Keybind = value end})
+SilentAimSection:addToggle({title = "Darakz Hub Focus Mode (Uses Keybind)", default = Configuration.FocusMode, callback = function(value) Configuration.FocusMode = value end})
+SilentAimSection:addKeybind({title = "Darakz Hub Focus Mode (Custom Bind)", changedCallback = function(value) Configuration.FocusMode = value end})
+
+local SilentAimMethodsSection = AimingPage:addSection({title = "Darakz Hub Methods"})
+for _, method in ipairs(Configuration.SupportedMethods.__index) do
+    SilentAimMethodsSection:addToggle({title = "Darakz Hub "..method, default = IsMethodEnabled(method), callback = function(value) Configuration.ToggleMethod(method, value) end})
+end
+for _, method in ipairs(Configuration.SupportedMethods.__namecall) do
+    SilentAimMethodsSection:addToggle({title = "Darakz Hub "..method, default = IsMethodEnabled(method), callback = function(value) Configuration.ToggleMethod(method, value) end})
+end
